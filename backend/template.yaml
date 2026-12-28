@@ -1,0 +1,184 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: CatPhish backend - URL threat lookups, phishing reports and a daily S3 export.
+
+Parameters:
+  SafeBrowsingParam:
+    Type: String
+    Default: /catphish/safe-browsing-key
+    AllowedPattern: ^/.+
+    Description: Name of the SSM SecureString holding the Google Safe Browsing key.
+  WhoapiParam:
+    Type: String
+    Default: /catphish/whoapi-key
+    AllowedPattern: ^/.+
+    Description: Name of the SSM SecureString holding the WhoAPI key.
+  WhoapiDailyLimit:
+    Type: Number
+    Default: 100
+    MinValue: 1
+    Description: Maximum WhoAPI calls per UTC day, across all users.
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [arm64]
+    CodeUri: src/
+    MemorySize: 256
+    Timeout: 10
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+
+Resources:
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      # The API is public, so throttling is what bounds cost and abuse.
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+      RouteSettings:
+        POST /reports:
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 5
+
+  # Single table: URL#<sha256> and DOMAIN#<name> caches, BUDGET#<day> counter, REPORT#<day> reports.
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
+  ReportsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldReports
+            Status: Enabled
+            Prefix: reports/
+            ExpirationInDays: 365
+
+  ReportsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReportsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt ReportsBucket.Arn, !Sub '${ReportsBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  CheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: check.handler
+      LoggingConfig: { LogGroup: !Ref CheckLogs }
+      Environment:
+        Variables:
+          SAFE_BROWSING_PARAM: !Ref SafeBrowsingParam
+          WHOAPI_PARAM: !Ref WhoapiParam
+          WHOAPI_DAILY_LIMIT: !Ref WhoapiDailyLimit
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+              Resource: !GetAtt Table.Arn
+            - Effect: Allow
+              Action: ssm:GetParameters
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SafeBrowsingParam}'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${WhoapiParam}'
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /check }
+
+  ReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: report.handler
+      LoggingConfig: { LogGroup: !Ref ReportLogs }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt Table.Arn
+      Events:
+        Post:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /reports }
+
+  ExportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: export.handler
+      Timeout: 60
+      LoggingConfig: { LogGroup: !Ref ExportLogs }
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref ReportsBucket
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt Table.Arn
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${ReportsBucket.Arn}/reports/*'
+      Events:
+        Daily:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(15 0 * * ? *)
+            ScheduleExpressionTimezone: UTC
+
+  CheckLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: { RetentionInDays: 14 }
+  ReportLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: { RetentionInDays: 14 }
+  ExportLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: { RetentionInDays: 14 }
+
+Outputs:
+  ApiUrl:
+    Description: Set this as CATPHISH_API_URL in the extension's config.js.
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  ReportsBucketName:
+    Value: !Ref ReportsBucket
+  ExportFunctionName:
+    Value: !Ref ExportFunction

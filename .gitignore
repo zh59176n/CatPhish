@@ -145,3 +145,7 @@ vite.config.ts.timestamp-*
 # Local API keys — never commit
 config.js
 .DS_Store
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
