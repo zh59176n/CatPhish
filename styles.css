@@ -244,6 +244,7 @@ body.dark-mode .settings-button{
   border-color:rgba(255,255,255,0.16);
   color:#f0ecff;
 }
+body.dark-mode .title-name{color:#ffd1e8}
 body.dark-mode .settings-menu{
   background:#1c1c32;
   border-color:rgba(255,255,255,0.14);
@@ -303,6 +304,8 @@ body.dark-mode .scan-button.disabled{
 .full-url.expanded{white-space:normal;overflow:visible;}
 .url-toggle-row{display:flex;justify-content:flex-end}
 .link-button{border:none;background:none;color:var(--accent);font-size:12px;font-weight:700;cursor:pointer;padding:0;margin:0;transition:color 150ms ease, transform 150ms ease;}
+#reportButton{margin-top:12px}
+#reportButton:disabled{cursor:default;opacity:0.75;transform:none}
 .link-button:hover{color:#d93d7d;transform:translateY(-1px)}
 .scan-button{
   margin-top:8px;

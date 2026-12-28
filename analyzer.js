@@ -21,7 +21,7 @@ const CATEGORY_MAP = [
   { label: 'Banking & Finance', hosts: ['chase', 'wellsfargo', 'paypal', 'venmo', 'capitalone', 'hsbc', 'citibank', 'barclays', 'bankofamerica'] },
   { label: 'Education', hosts: ['edu', 'coursera', 'udemy', 'khanacademy', 'edx', 'mit', 'stanford', 'nyu', 'cuny'] },
   { label: 'News & Media', hosts: ['cnn', 'bbc', 'nytimes', 'washingtonpost', 'foxnews', 'reuters', 'bloomberg', 'vice'] },
-  { label: 'Technology', hosts: ['google', 'apple', 'microsoft', 'intel', 'nvidia', 'adobe', 'oracle', 'tesla'] },
+  { label: 'Technology', hosts: ['google', 'github', 'apple', 'microsoft', 'intel', 'nvidia', 'adobe', 'oracle', 'tesla'] },
   { label: 'Entertainment', hosts: ['netflix', 'spotify', 'youtube', 'twitch', 'disney', 'hulu', 'peacock', 'soundcloud'] },
   { label: 'Government', hosts: ['gov', 'state', 'irs', 'usa', 'nhs', 'gov.uk', 'canada.ca'] }
 ];
@@ -240,11 +240,13 @@ function analyzeUrl(rawUrl) {
 
   let trustExplanation;
   if (safeDomain) {
-    trustExplanation = `CatPhish recognized this website as a trusted ${category} platform.`;
+    trustExplanation = `CatPhish recognized this website as a trusted ${category === 'Unknown' ? '' : `${category} `}platform.`;
     if (isLogin) {
       trustExplanation += ' Login pages are common here and not inherently suspicious.';
     } else {
-      trustExplanation += ' HTTPS is enabled and no suspicious URL patterns were detected.';
+      trustExplanation += foundKeywords.length || url.protocol !== 'https:'
+        ? ' Some URL details still deserve a look, listed below.'
+        : ' HTTPS is enabled and no suspicious URL patterns were detected.';
     }
   } else if (category !== 'Unknown') {
     trustExplanation = `CatPhish recognized this website as ${category}.`;

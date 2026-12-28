@@ -183,8 +183,25 @@ function renderPageHeader(url) {
   if (whySection) whySection.hidden = true;
 }
 
+let localReasons = []; // what raised the local score, empty when nothing did
+let liveReasons = []; // what the live checks added on top
+
+function renderTopFactors(factors) {
+  const list = $('topFactors');
+  list.innerHTML = '';
+  factors.forEach((factor) => {
+    const item = document.createElement('li');
+    item.textContent = factor;
+    list.appendChild(item);
+  });
+  $('whySection').hidden = false;
+}
+
 // Live checks can only raise the verdict. Keeps badge, score, meter, text and history in step.
-function raiseToHigh(score) {
+function raiseToHigh(score, reason) {
+  liveReasons.push(reason);
+  renderTopFactors([...liveReasons, ...localReasons].slice(0, 4));
+  $('scoreReason').textContent = [...liveReasons, ...localReasons].join('; ');
   const shown = parseInt($('score').textContent, 10) || 0;
   const next = Math.max(shown, score);
   $('risk').textContent = 'High';
@@ -210,7 +227,7 @@ function applyLiveThreatResult(sbResult) {
       ? sbResult.threatTypes[0].replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
       : 'Threat';
     $('reputationStatus').textContent = `Safe Browsing: THREAT DETECTED — ${label}`;
-    raiseToHigh(100);
+    raiseToHigh(100, `Safe Browsing: ${label}`);
     const concernsList = $('concernsList');
     if (concernsList) {
       const item = document.createElement('li');
@@ -242,7 +259,7 @@ function applyDomainAge(age) {
       item.textContent = `Domain registered ${ageInDays} day${ageInDays !== 1 ? 's' : ''} ago — very new`;
       concernsList.prepend(item);
     }
-    raiseToHigh(80);
+    raiseToHigh(80, 'Very new domain');
   } else if (ageInDays < 180) {
     if (concernsList) {
       const item = document.createElement('li');
@@ -271,7 +288,7 @@ function applyContentSignals(signals) {
     item.textContent = signal.label;
     concernsList.prepend(item);
   });
-  raiseToHigh(80);
+  raiseToHigh(80, high[0].label);
 }
 
 function renderResult(url) {
@@ -297,19 +314,9 @@ function renderResult(url) {
   }
 
   // Render top factors (why this score)
-  const topFactorsEl = $('topFactors');
-  const whySection = $('whySection');
-  if (topFactorsEl) {
-    topFactorsEl.innerHTML = '';
-    const factors = result.topFactors || [];
-    const items = factors.length ? factors : ['No major indicators'];
-    items.forEach((f) => {
-      const item = document.createElement('li');
-      item.textContent = f;
-      topFactorsEl.appendChild(item);
-    });
-    if (whySection) whySection.hidden = false;
-  }
+  localReasons = result.score > 0 ? result.topFactors || [] : [];
+  liveReasons = [];
+  renderTopFactors(result.topFactors?.length ? result.topFactors : ['No major indicators']);
 
   renderFindings(result);
 
