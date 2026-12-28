@@ -183,19 +183,34 @@ function renderPageHeader(url) {
   if (whySection) whySection.hidden = true;
 }
 
+// Live checks can only raise the verdict. Keeps badge, score, meter, text and history in step.
+function raiseToHigh(score) {
+  const shown = parseInt($('score').textContent, 10) || 0;
+  const next = Math.max(shown, score);
+  $('risk').textContent = 'High';
+  $('risk').className = 'risk-badge risk-high';
+  $('score').textContent = `${next} / 100`;
+  $('riskMeterFill').setAttribute('data-pct', String(Math.round(next / 5) * 5));
+  $('summary').textContent = 'This page shows strong risk signals.';
+  $('tipText').textContent = 'Avoid entering passwords or personal info until you verify the site.';
+  $('trustExplanation').textContent = 'Live checks found a serious warning sign. See the concerns below.';
+  saveScanToHistory({ domain: $('domain').textContent, level: 'High', score: next, ts: Date.now() }, () => {
+    loadScanHistory(renderScanHistory);
+  });
+}
+
 function applyLiveThreatResult(sbResult) {
-  if (!sbResult || !sbResult.checked) return;
+  if (!sbResult || !sbResult.checked) {
+    $('reputationStatus').textContent = 'Safe Browsing: unavailable, showing local checks only';
+    return;
+  }
 
   if (sbResult.isThreat) {
     const label = sbResult.threatTypes.length
       ? sbResult.threatTypes[0].replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
       : 'Threat';
     $('reputationStatus').textContent = `Safe Browsing: THREAT DETECTED — ${label}`;
-    $('risk').textContent = 'High';
-    $('risk').className = 'risk-badge risk-high';
-    $('score').textContent = '100 / 100';
-    const meterFill = $('riskMeterFill');
-    if (meterFill) meterFill.setAttribute('data-pct', '100');
+    raiseToHigh(100);
     const concernsList = $('concernsList');
     if (concernsList) {
       const item = document.createElement('li');
@@ -227,12 +242,7 @@ function applyDomainAge(age) {
       item.textContent = `Domain registered ${ageInDays} day${ageInDays !== 1 ? 's' : ''} ago — very new`;
       concernsList.prepend(item);
     }
-    if ($('risk')?.textContent !== 'High') {
-      $('risk').textContent = 'High';
-      $('risk').className = 'risk-badge risk-high';
-      const meterFill = $('riskMeterFill');
-      if (meterFill) meterFill.setAttribute('data-pct', '80');
-    }
+    raiseToHigh(80);
   } else if (ageInDays < 180) {
     if (concernsList) {
       const item = document.createElement('li');
@@ -261,12 +271,7 @@ function applyContentSignals(signals) {
     item.textContent = signal.label;
     concernsList.prepend(item);
   });
-  if ($('risk')?.textContent !== 'High') {
-    $('risk').textContent = 'High';
-    $('risk').className = 'risk-badge risk-high';
-    const meterFill = $('riskMeterFill');
-    if (meterFill) meterFill.setAttribute('data-pct', '80');
-  }
+  raiseToHigh(80);
 }
 
 function renderResult(url) {
@@ -410,7 +415,9 @@ function initReportButton() {
     button.hidden = false;
   });
   button.addEventListener('click', () => {
-    const { level, score } = analyzeUrl(currentPageUrl);
+    // report the verdict on screen, which includes the live checks
+    const level = $('risk').textContent;
+    const score = parseInt($('score').textContent, 10) || 0;
     button.disabled = true;
     button.textContent = 'Sending…';
     chrome.runtime.sendMessage({ type: 'SUBMIT_REPORT', url: currentPageUrl, level, score }, (response) => {

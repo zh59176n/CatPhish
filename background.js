@@ -1,9 +1,14 @@
 // background.js — service worker for Google Safe Browsing API calls and badge updates.
 
-importScripts('config.js');
+try {
+  importScripts('config.js');
+} catch (_) {
+  console.warn('CatPhish: config.js not found, so only local checks will run. See README.md.');
+}
 importScripts('analyzer.js');
-const SAFE_BROWSING_ENDPOINT = 'https://safebrowsing.googleapis.com/v4/threatMatches:find';
-const THREAT_TYPES = ['MALWARE', 'SOCIAL_ENGINEERING', 'UNWANTED_SOFTWARE', 'POTENTIALLY_HARMFUL_APPLICATION'];
+const SAFE_BROWSING_KEY = typeof SAFE_BROWSING_API_KEY === 'string' ? SAFE_BROWSING_API_KEY : '';
+const WHOIS_KEY = typeof WHOAPI_KEY === 'string' ? WHOAPI_KEY : '';
+const SAFE_BROWSING_ENDPOINT = 'https://safebrowsing.googleapis.com/v5/urls:search';
 const DEFAULT_CACHE_TTL = 5 * 60 * 1000;
 
 const urlCache = new Map();
@@ -53,29 +58,16 @@ async function checkSafeBrowsing(url, apiKey) {
   if (cached && Date.now() - cached.ts < cached.ttl) return cached.result;
 
   try {
-    const resp = await fetch(`${SAFE_BROWSING_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        client: { clientId: 'catphish', clientVersion: '0.1' },
-        threatInfo: {
-          threatTypes: THREAT_TYPES,
-          platformTypes: ['ANY_PLATFORM'],
-          threatEntryTypes: ['URL'],
-          threatEntries: [{ url }]
-        }
-      })
-    });
+    const query = new URLSearchParams({ key: apiKey, urls: url, alt: 'json' });
+    const resp = await fetch(`${SAFE_BROWSING_ENDPOINT}?${query}`);
 
     if (!resp.ok) return { checked: false, reason: 'api_error', status: resp.status };
 
     const data = await resp.json();
-    const isThreat = Array.isArray(data.matches) && data.matches.length > 0;
-    const threatTypes = isThreat ? data.matches.map((m) => m.threatType) : [];
-    // respect per-match cacheDuration from the API; use the shortest to be safe
-    const ttl = isThreat
-      ? Math.min(...data.matches.map((m) => parseCacheDuration(m.cacheDuration)))
-      : DEFAULT_CACHE_TTL;
+    const threats = data.threats || [];
+    const isThreat = threats.length > 0;
+    const threatTypes = [...new Set(threats.flatMap((t) => t.threatTypes || []))];
+    const ttl = parseCacheDuration(data.cacheDuration);
     const result = { checked: true, isThreat, threatTypes };
     urlCache.set(url, { result, ts: Date.now(), ttl });
     return result;
@@ -101,19 +93,18 @@ function updateBadge(tabId, isThreat, localLevel) {
 
 const contentSignals = new Map(); // tabId → signals[]
 const domainAgeCache = new Map(); // domain → { result, ts }
-const tabDomainAge = new Map(); // tabId → domainAge result
 const DOMAIN_AGE_CACHE_TTL = 24 * 60 * 60 * 1000;
 
 async function checkDomainAge(domain, url) {
   if (API_URL) return (await checkBackend(url)).domainAge;
-  if (!WHOAPI_KEY) return { checked: false };
+  if (!WHOIS_KEY) return { checked: false };
 
   const cached = domainAgeCache.get(domain);
   if (cached && Date.now() - cached.ts < DOMAIN_AGE_CACHE_TTL) return cached.result;
 
   try {
     const resp = await fetch(
-      `https://api.whoapi.com/?apikey=${encodeURIComponent(WHOAPI_KEY)}&r=whois&domain=${encodeURIComponent(domain)}`
+      `https://api.whoapi.com/?apikey=${encodeURIComponent(WHOIS_KEY)}&r=whois&domain=${encodeURIComponent(domain)}`
     );
     if (!resp.ok) return { checked: false, reason: 'api_error' };
     const data = await resp.json();
@@ -137,31 +128,40 @@ function getCoreDomainFromUrl(url) {
   } catch (_) { return ''; }
 }
 
+// Both popup toggles apply here too: while either is off, nothing is sent automatically.
+async function isAutoScanOn() {
+  const settings = await chrome.storage.local.get({ autoScan: true, analysisEnabled: true });
+  return settings.autoScan && settings.analysisEnabled;
+}
+
+function hasHighSignal(tabId) {
+  return (contentSignals.get(tabId) || []).some((s) => s.severity === 'high');
+}
+
 async function scanTab(tabId, url) {
-  if (!url || INTERNAL_PREFIXES.some((p) => url.startsWith(p))) {
+  if (!url || INTERNAL_PREFIXES.some((p) => url.startsWith(p)) || !(await isAutoScanOn())) {
     chrome.action.setBadgeText({ text: '', tabId });
     return;
   }
   const local = analyzeUrl(url);
-  updateBadge(tabId, false, local.level);
+  updateBadge(tabId, false, hasHighSignal(tabId) ? 'High' : local.level);
 
-  const domain = getCoreDomainFromUrl(url);
   const [sb, age] = await Promise.all([
-    checkSafeBrowsing(url, SAFE_BROWSING_API_KEY),
-    checkDomainAge(domain, url)
+    checkSafeBrowsing(url, SAFE_BROWSING_KEY),
+    checkDomainAge(getCoreDomainFromUrl(url), url)
   ]);
 
-  if (age.checked) tabDomainAge.set(tabId, age);
-
+  // read page signals again: they can arrive while the lookups are running
   const newDomain = age.checked && age.ageInDays < 30;
-  const effectiveLevel = newDomain ? 'High' : local.level;
-  updateBadge(tabId, sb.isThreat || false, effectiveLevel);
+  updateBadge(tabId, sb.isThreat || false, newDomain || hasHighSignal(tabId) ? 'High' : local.level);
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status !== 'complete' || !tab.url) return;
   scanTab(tabId, tab.url);
 });
+
+chrome.tabs.onRemoved.addListener((tabId) => contentSignals.delete(tabId));
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   chrome.tabs.get(tabId, (tab) => {
@@ -175,17 +175,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     if (tabId != null) {
       contentSignals.set(tabId, message.signals);
-      const hasHighSignal = message.signals.some((s) => s.severity === 'high');
-      if (hasHighSignal) {
-        chrome.tabs.get(tabId, (tab) => {
-          if (chrome.runtime.lastError || !tab.url) return;
-          const local = analyzeUrl(tab.url);
-          updateBadge(tabId, false, 'High');
-          checkSafeBrowsing(tab.url, SAFE_BROWSING_API_KEY).then((sb) => {
-            updateBadge(tabId, sb.isThreat || false, 'High');
-          });
-        });
-      }
+      if (hasHighSignal(tabId)) scanTab(tabId, sender.tab.url);
     }
     return;
   }
@@ -196,12 +186,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'GET_DOMAIN_AGE') {
-    const cached = tabDomainAge.get(message.tabId);
-    if (cached) { sendResponse(cached); return true; }
-    checkDomainAge(message.domain || '', message.url).then((result) => {
-      if (result.checked) tabDomainAge.set(message.tabId, result);
-      sendResponse(result);
-    });
+    checkDomainAge(message.domain || '', message.url).then(sendResponse);
     return true;
   }
 
@@ -220,8 +205,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'CHECK_SAFE_BROWSING') {
     const { url, tabId, localLevel } = message;
-    checkSafeBrowsing(url, SAFE_BROWSING_API_KEY).then((result) => {
-      if (tabId != null) updateBadge(tabId, result.isThreat, localLevel);
+    checkSafeBrowsing(url, SAFE_BROWSING_KEY).then((result) => {
+      if (tabId != null) updateBadge(tabId, result.isThreat, hasHighSignal(tabId) ? 'High' : localLevel);
       sendResponse(result);
     });
     return true;
