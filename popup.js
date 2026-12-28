@@ -173,6 +173,7 @@ function renderPageHeader(url) {
   showFullUrl = false;
   updateUrlDisplay(result.url);
   updateReportLink(result.url);
+  resetReportButton();
   $('trustExplanation').textContent = 'Trust details appear after scanning.';
   $('scoreReason').textContent = '';
   $('reputationStatus').textContent = '';
@@ -319,7 +320,7 @@ function renderResult(url) {
       if (chrome.runtime.lastError || !signals) return;
       applyContentSignals(signals);
     });
-    chrome.runtime.sendMessage({ type: 'GET_DOMAIN_AGE', tabId: currentTabId, domain: result.domain }, (age) => {
+    chrome.runtime.sendMessage({ type: 'GET_DOMAIN_AGE', tabId: currentTabId, domain: result.domain, url }, (age) => {
       if (chrome.runtime.lastError || !age) return;
       applyDomainAge(age);
     });
@@ -391,6 +392,33 @@ function closeSettingsMenu() {
     menu.classList.remove('open');
     menu.classList.add('hidden');
   }
+}
+
+function resetReportButton() {
+  const button = $('reportButton');
+  if (!button) return;
+  button.disabled = !currentPageUrl;
+  button.textContent = 'Report to CatPhish';
+}
+
+// Shown only when the AWS backend is configured. Sends nothing until clicked.
+function initReportButton() {
+  const button = $('reportButton');
+  if (!button) return;
+  chrome.runtime.sendMessage({ type: 'GET_BACKEND_STATUS' }, (status) => {
+    if (chrome.runtime.lastError || !status?.enabled) return;
+    button.hidden = false;
+  });
+  button.addEventListener('click', () => {
+    const { level, score } = analyzeUrl(currentPageUrl);
+    button.disabled = true;
+    button.textContent = 'Sending…';
+    chrome.runtime.sendMessage({ type: 'SUBMIT_REPORT', url: currentPageUrl, level, score }, (response) => {
+      const ok = !chrome.runtime.lastError && response?.ok;
+      button.textContent = ok ? 'Reported. Thank you!' : 'Report failed. Try again';
+      button.disabled = Boolean(ok);
+    });
+  });
 }
 
 function initializeControls() {
@@ -481,6 +509,7 @@ function initPopup() {
   loadSettings((settings) => {
     applySettings(settings);
     initializeControls();
+    initReportButton();
     loadCurrentPage((url) => {
       renderPageHeader(url);
       loadScanHistory(renderScanHistory);

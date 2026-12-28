@@ -8,12 +8,45 @@ const DEFAULT_CACHE_TTL = 5 * 60 * 1000;
 
 const urlCache = new Map();
 
+// Optional AWS backend (see backend/README.md). When set, lookups go through it and the
+// extension needs no API keys of its own.
+const API_URL = typeof CATPHISH_API_URL === 'string' ? CATPHISH_API_URL.replace(/\/+$/, '') : '';
+const backendCache = new Map(); // url → { promise, ts }
+
+function postToBackend(path, body) {
+  return fetch(`${API_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+}
+
+// Returns { safeBrowsing, domainAge }. Caches the promise so both checks share one request.
+function checkBackend(url) {
+  const cached = backendCache.get(url);
+  if (cached && Date.now() - cached.ts < DEFAULT_CACHE_TTL) return cached.promise;
+
+  const promise = postToBackend('/check', { url })
+    .then((resp) => {
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp.json();
+    })
+    .catch(() => {
+      backendCache.delete(url);
+      const failed = { checked: false, reason: 'backend_error' };
+      return { safeBrowsing: failed, domainAge: failed };
+    });
+  backendCache.set(url, { promise, ts: Date.now() });
+  return promise;
+}
+
 function parseCacheDuration(str) {
   const seconds = parseFloat(str);
   return isNaN(seconds) ? DEFAULT_CACHE_TTL : seconds * 1000;
 }
 
 async function checkSafeBrowsing(url, apiKey) {
+  if (API_URL) return (await checkBackend(url)).safeBrowsing;
   if (!apiKey) return { checked: false, reason: 'no_key' };
 
   const cached = urlCache.get(url);
@@ -71,7 +104,8 @@ const domainAgeCache = new Map(); // domain → { result, ts }
 const tabDomainAge = new Map(); // tabId → domainAge result
 const DOMAIN_AGE_CACHE_TTL = 24 * 60 * 60 * 1000;
 
-async function checkDomainAge(domain) {
+async function checkDomainAge(domain, url) {
+  if (API_URL) return (await checkBackend(url)).domainAge;
   if (!WHOAPI_KEY) return { checked: false };
 
   const cached = domainAgeCache.get(domain);
@@ -83,6 +117,7 @@ async function checkDomainAge(domain) {
     );
     if (!resp.ok) return { checked: false, reason: 'api_error' };
     const data = await resp.json();
+    // WhoAPI reports success as status 0 (string or number)
     if (data.status == null || Number(data.status) !== 0 || !data.date_created) return { checked: false, reason: 'no_data' };
     const ageInDays = Math.floor((Date.now() - new Date(data.date_created).getTime()) / 86400000);
     const result = { checked: true, ageInDays, dateCreated: data.date_created };
@@ -113,7 +148,7 @@ async function scanTab(tabId, url) {
   const domain = getCoreDomainFromUrl(url);
   const [sb, age] = await Promise.all([
     checkSafeBrowsing(url, SAFE_BROWSING_API_KEY),
-    checkDomainAge(domain)
+    checkDomainAge(domain, url)
   ]);
 
   if (age.checked) tabDomainAge.set(tabId, age);
@@ -163,10 +198,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GET_DOMAIN_AGE') {
     const cached = tabDomainAge.get(message.tabId);
     if (cached) { sendResponse(cached); return true; }
-    checkDomainAge(message.domain || '').then((result) => {
+    checkDomainAge(message.domain || '', message.url).then((result) => {
       if (result.checked) tabDomainAge.set(message.tabId, result);
       sendResponse(result);
     });
+    return true;
+  }
+
+  if (message.type === 'GET_BACKEND_STATUS') {
+    sendResponse({ enabled: Boolean(API_URL) });
+    return;
+  }
+
+  if (message.type === 'SUBMIT_REPORT') {
+    const { url, level, score } = message;
+    postToBackend('/reports', { url, level, score })
+      .then((resp) => sendResponse({ ok: resp.ok }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

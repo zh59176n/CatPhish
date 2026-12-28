@@ -28,7 +28,7 @@
     }
   ],
   "permissions": ["activeTab", "storage", "tabs"],
-  "host_permissions": ["https://safebrowsing.googleapis.com/", "https://api.whoapi.com/"],
+  "host_permissions": ["https://safebrowsing.googleapis.com/", "https://api.whoapi.com/", "https://*.execute-api.us-east-1.amazonaws.com/"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com;"
   }
