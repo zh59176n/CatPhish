@@ -79,11 +79,11 @@ async function checkDomainAge(domain) {
 
   try {
     const resp = await fetch(
-      `https://api.whoapi.com/?apikey=${encodeURIComponent(WHOAPI_KEY)}&r=registered&domain=${encodeURIComponent(domain)}`
+      `https://api.whoapi.com/?apikey=${encodeURIComponent(WHOAPI_KEY)}&r=whois&domain=${encodeURIComponent(domain)}`
     );
     if (!resp.ok) return { checked: false, reason: 'api_error' };
     const data = await resp.json();
-    if (data.status !== 1 || !data.date_created) return { checked: false, reason: 'no_data' };
+    if (data.status == null || Number(data.status) !== 0 || !data.date_created) return { checked: false, reason: 'no_data' };
     const ageInDays = Math.floor((Date.now() - new Date(data.date_created).getTime()) / 86400000);
     const result = { checked: true, ageInDays, dateCreated: data.date_created };
     domainAgeCache.set(domain, { result, ts: Date.now() });
